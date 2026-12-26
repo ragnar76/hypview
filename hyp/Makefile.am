@@ -306,9 +306,10 @@ libhyp_a_SOURCES += $(NAV_IMAGES)
 
 icons: $(NAV_IMAGES)
 
-outhtml.o: $(NAV_IMAGES) gitvers.h
+outhtml.o: $(NAV_IMAGES)
+cgi.o: gitvers.h
 
-# commit id shown in the page footer; checked on every build
+# commit id, shown on the start page; checked on every build
 gitvers.h: FORCE
 	$(AM_V_GEN)$(SHELL) $(srcdir)/gitvers.sh $(top_srcdir)
 FORCE:
