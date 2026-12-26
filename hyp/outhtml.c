@@ -1830,23 +1830,14 @@ static void html_generate_href(HYP_DOCUMENT *hyp, hcp_opts *opts, GString *out, 
 				/*
 				 * generate link to a resource file
 				 */
-				const char *base = hyp_basename(xref->destname);
-				
 				if (opts->for_cgi)
 				{
-					char *dir = hyp_path_get_dirname(html_referer_url);
-					char *ref;
-					char *params = html_cgi_params(opts);
-					
-					ref = g_strconcat(dir, *dir ? "/" : "", base, NULL);
-					quoted = html_quote_name(ref, QUOTE_CONVSLASH | QUOTE_URI | QUOTE_NOLTR | (opts->output_charset == HYP_CHARSET_UTF8 ? QUOTE_UNICODE : 0));
-					hyp_utf8_sprintf_charset(out, opts->output_charset, converror, "<a%s href=\"%s?url=%s%s&amp;index=%u&amp;isrsc=1\">%s</a>", style, cgi_scriptname, quoted, params, xref->line, xref->text);
-					g_free(quoted);
-					g_free(ref);
-					g_free(params);
-					g_free(dir);
+					/* the CGI does not display resource files: no link */
+					hyp_utf8_sprintf_charset(out, opts->output_charset, converror, "%s", xref->text);
 				} else
 				{
+					const char *base = hyp_basename(xref->destname);
+
 					quoted = html_quote_name(base, QUOTE_CONVSLASH | QUOTE_SPACE | (opts->output_charset == HYP_CHARSET_UTF8 ? QUOTE_UNICODE|QUOTE_NOLTR : 0));
 					hyp_utf8_sprintf_charset(out, opts->output_charset, converror, "<a%s href=\"%s#%u\">%s</a>", style, quoted, xref->line, xref->text);
 					g_free(quoted);

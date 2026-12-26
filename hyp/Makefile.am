@@ -360,7 +360,6 @@ hypview_cgi_SOURCES = \
 	kwset.c \
 	hobstack.c \
 	refcmds.c \
-	cgirsc.c cgirsc.h \
 	outcomm.c outcomm.h \
 	outstg.c outstg.h \
 	outhtml.c outhtml.h htmljs.h \
@@ -377,8 +376,6 @@ hypview_cgi_DEPENDENCIES += $(LIBHPDF_DEP)
 hypview_cgi_LDADD += $(LIBHPDF)
 endif
 hypview_cgi_LDADD += $(LIBHYP) $(LIBPIC)
-hypview_cgi_DEPENDENCIES += $(GEMLIB_DEPS)
-hypview_cgi_LDADD += $(GEMLIBS)
 if HAVE_PNG
 hypview_cgi_DEPENDENCIES += $(LIBPNG_DEP)
 hypview_cgi_LDADD += $(LIBPNG)
