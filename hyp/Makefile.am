@@ -306,7 +306,13 @@ libhyp_a_SOURCES += $(NAV_IMAGES)
 
 icons: $(NAV_IMAGES)
 
-outhtml.o: $(NAV_IMAGES)
+outhtml.o: $(NAV_IMAGES) gitvers.h
+
+# commit id shown in the page footer; checked on every build
+gitvers.h: FORCE
+	$(AM_V_GEN)$(SHELL) $(srcdir)/gitvers.sh $(top_srcdir)
+FORCE:
+EXTRA_DIST += gitvers.sh
 
 EVAL_MOFILES = cat $(srcdir)/../po/LINGUAS | sed -e '/^\#/d' -e 's@^\(.*\)@ ../po/\1@CATOBJEXT@ @'
 MOFILES := $(shell if test @CATOBJEXT@ = "NONE"; then echo ""; else $(EVAL_MOFILES); fi)
@@ -651,5 +657,5 @@ EXTTTP = .ttp
 EXTTOS = .tos
 endif
 
-CLEANFILES = *.ttp *.tos *.res
+CLEANFILES = *.ttp *.tos *.res gitvers.h
 DISTCLEANFILES = $(build_triplet)-hcp$(EXEEXT) $(build_triplet)-stool$(EXEEXT) $(build_triplet)-hypfind$(EXEEXT) $(build_triplet)-hypinfo$(EXEEXT)
