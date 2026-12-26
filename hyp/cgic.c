@@ -1795,6 +1795,21 @@ static void cgiFreeResources(void)
 
 /* ------------------------------------------------------------------------- */
 
+/*
+ * Read and discard whatever is left of the request body. A CGI that exits
+ * while the server is still sending it makes the request fail with
+ * "Broken pipe", and a proxy in front reports 502.
+ */
+static void cgiDrainInput(void)
+{
+	char buf[4096];
+
+	while (fread(buf, 1, sizeof(buf), stdin) > 0)
+		;
+}
+
+/* ------------------------------------------------------------------------- */
+
 int cgiInit(GString *out)
 {
 	const char *cgiContentLengthString;
@@ -1895,6 +1910,7 @@ int cgiInit(GString *out)
 		{
 			if (cgiParsePostFormInput() != cgiParseSuccess)
 			{
+				cgiDrainInput();
 				cgiFreeResources();
 				return FALSE;
 			}
@@ -1902,6 +1918,7 @@ int cgiInit(GString *out)
 		{
 			if (cgiParsePostMultipartInput() != cgiParseSuccess)
 			{
+				cgiDrainInput();
 				cgiFreeResources();
 				return FALSE;
 			}
@@ -1917,6 +1934,7 @@ int cgiInit(GString *out)
 			return FALSE;
 		}
 	}
+	cgiDrainInput();
 	return TRUE;
 }
 
