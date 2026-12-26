@@ -554,6 +554,12 @@ Some more tests.
 <p style="font-size: 60%">Images of flags are from
 <a href="http://flagspot.net/flags/"><img src="images/fotwlink.gif" width="45" height="30" style="border:0" alt="FOTW"> Flags Of The World</a>
 </p>
+<?php
+// version and commit id, read from the CGI that is actually installed
+$cgi = @file_get_contents(dirname(__FILE__) . '/hypview.cgi');
+if ($cgi !== false && preg_match('/hypview [0-9.]+ \([0-9a-z]+\)/', $cgi, $version))
+	echo '<p style="font-size: 60%">' . htmlspecialchars($version[0]) . "</p>\n";
+?>
 </div>
 
 </div>
