@@ -55,6 +55,8 @@ char const gl_program_name[] = "hypview.cgi";
 char const gl_program_version[] = HYP_VERSION;
 
 static char const cgi_cachedir[] = "cache";
+/* uploads are kept in the cache; downloads are not limited */
+#define MAX_UPLOAD_SIZE (16L * 1024 * 1024)
 
 struct curl_parms {
 	const char *filename;
@@ -1634,6 +1636,12 @@ int main(void)
 				  "(<q>%s</q>) is not\n"
 				  "supported by this service. Please check that you entered the URL correctly.\n"),
 				scheme);
+			html_out_trailer(NULL, opts, body, HYP_NOINDEX, TRUE, FALSE, NULL);
+		} else if (len > MAX_UPLOAD_SIZE)
+		{
+			hyp_utf8_fprintf(opts->errorfile, "%s: POST from %s, rejected, size=%d\n", currdate(), fixnull(cgiRemoteHost), len);
+			html_out_header(NULL, opts, body, _("413 Payload Too Large"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
+			g_string_append_printf(body, _("The file is too large. Uploads are limited to %ld MB.\n"), MAX_UPLOAD_SIZE / (1024 * 1024));
 			html_out_trailer(NULL, opts, body, HYP_NOINDEX, TRUE, FALSE, NULL);
 		} else
 		{
