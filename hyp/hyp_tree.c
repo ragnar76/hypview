@@ -110,6 +110,25 @@ gboolean hyp_tree_alloc(HYP_DOCUMENT *hyp)
 
 /* ------------------------------------------------------------------------- */
 
+/*
+ * Is <node> the same as <start>, or one of its ancestors?
+ * Linking <node> below <start> would then create a cycle.
+ * The parent chain is acyclic, because no link is added
+ * without this check.
+ */
+static gboolean hyp_tree_is_ancestor(const HYPTREE *tree, hyp_nodenr node, hyp_nodenr start)
+{
+	while (start != HYP_NOINDEX)
+	{
+		if (start == node)
+			return TRUE;
+		start = tree[start].parent;
+	}
+	return FALSE;
+}
+
+/* ------------------------------------------------------------------------- */
+
 HYPTREE *hyp_tree_build(HYP_DOCUMENT *hyp, int handle)
 {
 	hyp_nodenr node;
@@ -186,7 +205,11 @@ HYPTREE *hyp_tree_build(HYP_DOCUMENT *hyp, int handle)
 		if (entry->type != HYP_NODE_INTERNAL)
 			continue;
 		nr = entry->toc_index;
-		if (hypnode_valid(hyp, nr) && nr != node)
+		/*
+		 * node 0 is the root of the tree and never gets a parent.
+		 * Some files specify one anyway, which would create a cycle.
+		 */
+		if (node != 0 && hypnode_valid(hyp, nr) && !hyp_tree_is_ancestor(tree, node, nr))
 		{
 			tree[node].parent = nr;
 			if (tree[nr].head == HYP_NOINDEX)
