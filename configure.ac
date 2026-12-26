@@ -318,7 +318,12 @@ if test $result = yes; then
 AC_DEFINE([HAVE_GLIBC], 1, [Define if using glibc])
 dnl append that also to confdefs.h
 echo "#include \"${srcdir}/include/linux/libcwrap.h\"" >> confdefs.h
+dnl the linker script has the /lib64 layout hardcoded; Debian & co. don't have that
+if test -f /lib64/libc.so.6 && test -f /lib64/libdl.so.2; then
 GLIBC_SO_SCRIPT='$(top_srcdir)/include/linux/libc.so'
+else
+GLIBC_SO_SCRIPT='-ldl'
+fi
 fi
 AC_SUBST([GLIBC_SO_SCRIPT])
 
