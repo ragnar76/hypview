@@ -30,6 +30,8 @@ unsigned long GetDataSize(HYP_DOCUMENT *hyp, hyp_nodenr num)
 	if (hyp->indextable[num]->type == HYP_NODE_IMAGE)
 		data_size += ((unsigned long) hyp->indextable[num]->next) << 16;
 
+	if (data_size > HYP_MAX_DATA_SIZE)
+		return 0;
 	return data_size;
 }
 
@@ -74,7 +76,10 @@ unsigned char *hyp_loaddata(HYP_DOCUMENT *hyp, hyp_nodenr num)
 	{
 		data_size = GetCompressedSize(hyp, num);
 	
-		data = g_new(unsigned char, data_size == 0 ? 1 : data_size);
+		if (data_size > HYP_MAX_DATA_SIZE)
+			data = NULL;
+		else
+			data = g_new0(unsigned char, data_size + HYP_DATA_PADDING);
 		if (data != NULL)
 		{
 			/* load (possible compressed and encrypted) data */
@@ -163,7 +168,17 @@ gboolean GetEntryBytes(HYP_DOCUMENT *hyp, hyp_nodenr num, const unsigned char *s
 		}
 	} else
 	{
-		memcpy(dst, src, bytes);
+		unsigned long data_size = GetCompressedSize(hyp, num);
+
+		/* the sizes may disagree in corrupt files */
+		if ((unsigned long)bytes > data_size)
+		{
+			memcpy(dst, src, data_size);
+			memset(dst + data_size, 0, bytes - data_size);
+		} else
+		{
+			memcpy(dst, src, bytes);
+		}
 	}
 	
 	/* need to decrypt? */

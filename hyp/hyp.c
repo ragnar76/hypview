@@ -92,7 +92,9 @@ HYP_NODE *hyp_node_alloc(long size)
 {
 	HYP_NODE *node;
 	
-	node = (HYP_NODE *) g_malloc(sizeof(HYP_NODE) + size + 1);
+	if (size < 0 || (unsigned long)size > HYP_MAX_DATA_SIZE)
+		return NULL;
+	node = (HYP_NODE *) g_malloc0(sizeof(HYP_NODE) + size + HYP_DATA_PADDING);
 	if (node != NULL)
 	{
 		node->number = HYP_NOINDEX;
@@ -622,6 +624,22 @@ HYP_DOCUMENT *hyp_load(const char *filename, int handle, hyp_filetype *err)
 		return NULL;
 	}
 
+	/*
+	 * there must be an index table, and it cannot be larger than the file
+	 */
+	{
+		long pos = lseek(handle, 0, SEEK_CUR);
+		long filesize = lseek(handle, 0, SEEK_END);
+
+		if (pos < 0 || filesize < 0 || lseek(handle, pos, SEEK_SET) != pos ||
+			head.itable_num == 0 || head.itable_size == 0 ||
+			(unsigned long)head.itable_size > (unsigned long)filesize)
+		{
+			*err = HYP_FT_LOADERROR;
+			return NULL;
+		}
+	}
+
 	hyp = hyp_new();
 	if (hyp == NULL)
 	{
@@ -681,8 +699,9 @@ HYP_DOCUMENT *hyp_load(const char *filename, int handle, hyp_filetype *err)
 				 * but since the compiler is doing the same,
 				 * something has gone wrong in that case
 				 */
-				if (current_pos >= end ||
+				if (end - current_pos < SIZEOF_INDEX_ENTRY ||
 					(current_pos[0] < SIZEOF_INDEX_ENTRY) ||
+					current_pos[0] > end - current_pos ||
 					(current_pos[0] & 1))
 				{
 					g_free(idxent);
@@ -707,8 +726,9 @@ HYP_DOCUMENT *hyp_load(const char *filename, int handle, hyp_filetype *err)
 				INDEX_ENTRY *entry;
 				size_t namelen;
 				
-				if (current_pos >= end ||
+				if (end - current_pos < SIZEOF_INDEX_ENTRY ||
 					(current_pos[0] < SIZEOF_INDEX_ENTRY) ||
+					current_pos[0] > end - current_pos ||
 					(current_pos[0] & 1))
 				{
 					g_free(idxent);

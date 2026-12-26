@@ -199,13 +199,18 @@ static gboolean ref_load_modules(REF_FILE *ref, gboolean verbose)
 		if (this_entries <= 0 || this_size <= 0)
 			break;
 		pos += 2 * SIZEOF_LONG;
-		this_end = pos + this_size;
-		if (this_end > end)
+		if (this_size > end - pos)
 		{
-			this_end = end;
 			if (verbose)
 				hyp_utf8_fprintf(stderr, _("module len %ld exceeds file size\n"), (long)this_size);
+			this_end = end;
+		} else
+		{
+			this_end = pos + this_size;
 		}
+		/* every entry needs at least REF_ENTRYSIZE + 1 bytes */
+		if (this_entries > (this_end - pos) / (REF_ENTRYSIZE + 1))
+			this_entries = (this_end - pos) / (REF_ENTRYSIZE + 1);
 		module = g_new0(REF_MODULE, 1);
 		module->module_len = this_size;
 		module->module_offset = (long)(pos - ref->data) - 2 * SIZEOF_LONG + SIZEOF_LONG;
@@ -229,9 +234,12 @@ static gboolean ref_load_modules(REF_FILE *ref, gboolean verbose)
 			unsigned char type;
 			unsigned char size;
 
+			if (this_end - pos < REF_ENTRYSIZE)
+				break;
 			type = *pos++;
 			size = *pos++;
-			if (size <= REF_ENTRYSIZE)
+			if (size <= REF_ENTRYSIZE || size - REF_ENTRYSIZE > this_end - pos ||
+				(type == REF_LABELNAME && size < REF_ENTRYSIZE + 2))
 			{
 				if (verbose)
 					hyp_utf8_fprintf(stderr, _("premature end of REF module %s in %s\n"), printnull(module->filename), ref->filename);
@@ -487,9 +495,11 @@ REF_FILE *ref_new(const char *filename, size_t size)
 	 * In case the file does not contain an EOF marker,
 	 * allocate 8 more so we can add one if we have to.
 	 */
-	ref = (REF_FILE *)g_malloc(sizeof(REF_FILE) + size + 2 * SIZEOF_LONG);
+	ref = (REF_FILE *)g_malloc(sizeof(REF_FILE) + size + HYP_DATA_PADDING);
 	if (ref != NULL)
 	{
+		/* terminate the strings of corrupt files */
+		memset(ref->data + size, 0, HYP_DATA_PADDING);
 		ref->data_size = size;
 		ref->filename = g_strdup(filename);
 		ref->is_converted = FALSE;

@@ -44,10 +44,10 @@ typedef struct {
 
 static void fillbuf(lh5_decoder *lh5, short n)			/* Shift bitbuf n bits left, read n bits */
 {
-	lh5->bitbuf <<= n;
+	lh5->bitbuf = (unsigned int)lh5->bitbuf << n;
 	while (n > lh5->bitcount)
 	{
-		lh5->bitbuf |= lh5->subbitbuf << (n -= lh5->bitcount);
+		lh5->bitbuf |= (unsigned int)lh5->subbitbuf << (n -= lh5->bitcount);
 		if (lh5->packedLen != 0)
 		{
 			lh5->packedLen--;
@@ -91,6 +91,19 @@ static gboolean make_table(lh5_decoder *lh5, short nchar, unsigned char bitlen[]
 	for (i = 1; i <= 16; i++)
 		start[i + 1] = start[i] + (count[i] << (16 - i));
 	
+	/*
+	 * start[] is only 16 bit wide, so an oversubscribed code of a
+	 * corrupt file could wrap around and pass the check
+	 */
+	{
+		unsigned long total = 0;
+
+		for (i = 1; i <= 16; i++)
+			total += (unsigned long)count[i] << (16 - i);
+		if (total != (1UL << 16))
+			return FALSE;
+	}
+
 	if (start[17] != (unsigned short) (1U << 16))
 	{
 		/* error("Bad table"); */
@@ -165,12 +178,16 @@ static gboolean read_pt_len(lh5_decoder *lh5, short nn, short nbit, short i_spec
 	if (n == 0)
 	{
 		c = getbits(lh5, nbit);
+		if (c >= nn)
+			return FALSE;
 		for (i = 0; i < nn; i++)
 			lh5->pt_len[i] = 0;
 		for (i = 0; i < 256; i++)
 			lh5->pt_table[i] = c;
 	} else
 	{
+		if (n > nn)
+			return FALSE;
 		i = 0;
 		while (i < n)
 		{
@@ -185,11 +202,13 @@ static gboolean read_pt_len(lh5_decoder *lh5, short nn, short nbit, short i_spec
 				}
 			}
 			fillbuf(lh5, (c < 7) ? 3 : c - 3);
+			if (c > 16)
+				return FALSE;
 			lh5->pt_len[i++] = c;
 			if (i == i_special)
 			{
 				c = getbits(lh5, 2);
-				while (--c >= 0)
+				while (--c >= 0 && i < nn)
 					lh5->pt_len[i++] = 0;
 			}
 		}
@@ -212,12 +231,16 @@ static gboolean read_c_len(lh5_decoder *lh5)
 	if (n == 0)
 	{
 		c = getbits(lh5, CBIT);
+		if (c >= NC)
+			return FALSE;
 		for (i = 0; i < NC; i++)
 			lh5->c_len[i] = 0;
 		for (i = 0; i < 4096; i++)
 			lh5->c_table[i] = c;
 	} else
 	{
+		if (n > NC)
+			return FALSE;
 		i = 0;
 		while (i < n)
 		{
@@ -243,7 +266,7 @@ static gboolean read_c_len(lh5_decoder *lh5)
 					c = getbits(lh5, 4) + 3;
 				else
 					c = getbits(lh5, CBIT) + 20;
-				while (--c >= 0)
+				while (--c >= 0 && i < NC)
 					lh5->c_len[i++] = 0;
 			} else
 			{

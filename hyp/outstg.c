@@ -602,7 +602,7 @@ gboolean stg_out_nodedata(HYP_DOCUMENT *hyp, hcp_opts *opts, GString *out, HYP_N
 				{
 					*last = adm;
 					hyp_decode_gfx(hyp, src + 1, adm, opts->errorfile, opts->read_images);
-					if (adm->type == HYP_ESC_PIC)
+					if (adm->type == HYP_ESC_PIC && hypnode_valid(hyp, adm->extern_node_index))
 					{
 						adm->format = format_from_pic(opts, hyp->indextable[adm->extern_node_index], STG_DEFAULT_PIC_TYPE);
 						adm->dithermask = dithermask;

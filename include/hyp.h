@@ -851,8 +851,16 @@ ssize_t hyp_utf8_write(int fd, const void *buf, size_t len);
  */
 static inline unsigned long GetCompressedSize(HYP_DOCUMENT *hyp, hyp_nodenr num)
 {
+	/* offsets come from the file; never return a negative size */
+	if (hyp->indextable[num + 1]->seek_offset < hyp->indextable[num]->seek_offset)
+		return 0;
 	return hyp->indextable[num + 1]->seek_offset - hyp->indextable[num]->seek_offset;
 }
+
+/* upper limit for the size of a single entry, to reject corrupt files */
+#define HYP_MAX_DATA_SIZE (64UL * 1024 * 1024)
+/* zero bytes appended to buffers, so parsers cannot run off the end */
+#define HYP_DATA_PADDING 1024
 
 void hyp_decrypt(unsigned char *ptr, long bytes);
 unsigned long GetDataSize(HYP_DOCUMENT *hyp, hyp_nodenr nr);

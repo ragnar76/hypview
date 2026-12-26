@@ -37,13 +37,17 @@
 #include <curl/curl.h>
 #include <sys/time.h>
 #include <utime.h>
+#ifndef __WIN32__
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#endif
 #include "cgic.h"
 #include "outcomm.h"
 #include "outstg.h"
 #include "outhtml.h"
 #include "stat_.h"
 #include "cgirsc.h"
-#include "bm.h"
 #include "hv_vers.h"
 
 char const gl_program_name[] = "hypview.cgi";
@@ -80,7 +84,6 @@ struct hypfind_opts {
 	unsigned long pagehits;
 	unsigned long hits;
 	unsigned long total_hits;
-	BM_TABLE deltapat;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -110,6 +113,21 @@ static void search_out_str(hcp_opts *opts, GString *out, const char *str, size_t
 
 /* ------------------------------------------------------------------------- */
 
+/* number of bytes of <match> that correspond to the characters of <pattern> */
+static size_t utf8_match_length(const char *match, const char *pattern)
+{
+	const char *p = match;
+
+	while (*pattern != '\0' && *p != '\0')
+	{
+		pattern = g_utf8_next_char(pattern);
+		p = g_utf8_next_char(p);
+	}
+	return p - match;
+}
+
+/* ------------------------------------------------------------------------- */
+
 static void search_text(HYP_DOCUMENT *hyp, hcp_opts *opts, struct hypfind_opts *search, const char *text, size_t textlen, GString *out, HYP_NODE *nodeptr)
 {
 	char *title;
@@ -121,26 +139,30 @@ static void search_text(HYP_DOCUMENT *hyp, hcp_opts *opts, struct hypfind_opts *
 	const char *style = "";
 	INDEX_ENTRY *dest_entry;
 	size_t offset;
+	size_t matchlen;
 
 	for (;;)
 	{
 		if (scanlen == 0)
 			return;
 		if (search->casesensitive)
-			match = bm_scanner(&search->deltapat, scan, scanlen);
-		else if (search->deltapat.slowcase)
-			match = hyp_utf8_strcasestr(scan, search->pattern);
+			match = strstr(scan, search->pattern);
 		else
-			match = bm_casescanner(&search->deltapat, scan, scanlen);
+			match = hyp_utf8_strcasestr(scan, search->pattern);
 		if (match == NULL)
 			return;
+		/*
+		 * upper and lower case characters may differ in their
+		 * UTF-8 length, so the match can be shorter than the pattern
+		 */
+		matchlen = utf8_match_length(match, search->pattern);
 		if (!search->wordonly)
 			break;
 		offset = match - scan;
 		if ((offset == 0 || !is_word_char(match[-1])) &&
-			(offset + search->pattern_len >= scanlen || !is_word_char(match[search->pattern_len])))
+			(offset + matchlen >= scanlen || !is_word_char(match[matchlen])))
 			break;
-		offset += search->pattern_len;
+		offset += matchlen;
 		scan += offset;
 		ASSERT(scanlen >= offset);
 		scanlen -= offset;
@@ -176,9 +198,9 @@ static void search_text(HYP_DOCUMENT *hyp, hcp_opts *opts, struct hypfind_opts *
 	offset = match - text;
 	search_out_str(opts, out, text, offset);
 	g_string_append_printf(out, "<span class=\"%s\">", html_attr_bold_style);
-	search_out_str(opts, out, match, search->pattern_len);
+	search_out_str(opts, out, match, matchlen);
 	g_string_append_printf(out, "</span>");
-	search_out_str(opts, out, match + search->pattern_len, textlen - offset - search->pattern_len);
+	search_out_str(opts, out, match + matchlen, textlen - offset - matchlen);
 	g_string_append_c(out, '\n');
 	g_free(destfilename);
 	g_free(destname);
@@ -597,9 +619,11 @@ static void html_ref_list(REF_FILE *ref, hcp_opts *opts, GString *out, gboolean 
 	
 	for (mod = ref->modules; mod != NULL; mod = mod->next)
 	{
+		str = html_quote_name(mod->filename ? mod->filename : _("<unnamed file>"), quote_flags);
 		hyp_utf8_sprintf_charset(out, opts->output_charset, &converror, _("Hypertext file: %s with %ld entries\n"),
-			mod->filename ? mod->filename : _("<unnamed file>"),
+			str,
 			mod->num_entries);
+		g_free(str);
 		for (num = 0; num < mod->num_entries; num++)
 		{
 			const REF_ENTRY *entry = &mod->entries[num];
@@ -704,14 +728,20 @@ static gboolean recompile(const char *filename, hcp_opts *opts, struct hypfind_o
 	hyp_filetype type = HYP_FT_NONE;
 	int handle;
 	hcp_opts hyp_opts;
+	char qname[1024];
+	char *tmp;
 
 	*pic_format = HYP_PIC_UNKNOWN;
+	/* the name may come from the URL, so escape it for messages */
+	tmp = html_quote_name(hyp_basename(filename), 0);
+	g_strlcpy(qname, tmp, sizeof(qname));
+	g_free(tmp);
 	handle = hyp_utf8_open(filename, O_RDONLY | O_BINARY, HYP_DEFAULT_FILEMODE);
 
 	if (handle < 0)
 	{
 		html_out_header(NULL, opts, out, _("404 Not Found"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
-		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, "%s: %s\n", hyp_basename(filename), hyp_utf8_strerror(errno));
+		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, "%s: %s\n", qname, hyp_utf8_strerror(errno));
 		html_out_trailer(NULL, opts, out, HYP_NOINDEX, TRUE, FALSE, NULL);
 		return FALSE;
 	}
@@ -724,7 +754,7 @@ static gboolean recompile(const char *filename, hcp_opts *opts, struct hypfind_o
 		hyp_utf8_close(handle);
 		if (ref != NULL)
 		{
-			char *title = g_strdup_printf(_("Listing of %s"), hyp_basename(filename));
+			char *title = g_strdup_printf(_("Listing of %s"), qname);
 			html_out_header(NULL, opts, out, title, HYP_NOINDEX, FALSE, NULL, NULL, FALSE, NULL);
 			html_ref_list(ref, opts, out, TRUE);
 			ref_close(ref);
@@ -732,7 +762,7 @@ static gboolean recompile(const char *filename, hcp_opts *opts, struct hypfind_o
 			return TRUE;
 		}
 		html_out_header(NULL, opts, out, _("not a HYP file"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
-		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, "%s: %s\n", hyp_basename(filename), _("not a HYP file"));
+		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, "%s: %s\n", qname, _("not a HYP file"));
 		html_out_trailer(NULL, opts, out, 0, TRUE, FALSE, NULL);
 		return FALSE;
 	}
@@ -742,7 +772,7 @@ static gboolean recompile(const char *filename, hcp_opts *opts, struct hypfind_o
 		hyp_unref(hyp);
 		hyp_utf8_close(handle);
 		html_out_header(NULL, opts, out, _("protected hypertext"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
-		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, _("fatal: %s: %s\n"), _("protected hypertext"), hyp_basename(filename));
+		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, _("fatal: %s: %s\n"), _("protected hypertext"), qname);
 		html_out_trailer(NULL, opts, out, HYP_NOINDEX, TRUE, FALSE, NULL);
 		return FALSE;
 	}
@@ -815,6 +845,119 @@ static void html_out_response_header(FILE *out, HYP_CHARSET charset, unsigned lo
 /*****************************************************************************/
 /* ------------------------------------------------------------------------- */
 /*****************************************************************************/
+
+/* ------------------------------------------------------------------------- */
+
+/*
+ * Turn a name supplied by the client into a name that can safely be
+ * used in the cache directory, which is below the web root:
+ * only the extensions .hyp, .ref and .rsc are kept (anything else gets
+ * ".hyp" appended), and no other dot survives, so there are no hidden
+ * files (.htaccess) and no scripts (x.php, x.php.hyp).
+ * Applying the function twice gives the same result.
+ */
+static char *safe_cache_name(const char *name)
+{
+	const char *base = name ? hyp_basename(name) : "";
+	const char *ext = strrchr(base, '.');
+	char *stem;
+	char *res;
+	char *p;
+
+	if (ext != NULL &&
+		g_ascii_strcasecmp(ext, HYP_EXT_HYP) != 0 &&
+		g_ascii_strcasecmp(ext, HYP_EXT_REF) != 0 &&
+		g_ascii_strcasecmp(ext, HYP_EXT_RSC) != 0)
+		ext = NULL;
+	stem = g_strndup(base, ext ? (size_t)(ext - base) : strlen(base));
+	if (strlen(stem) > 200)
+		stem[200] = '\0';
+	for (p = stem; *p != '\0'; p++)
+	{
+		unsigned char c = (unsigned char) *p;
+		if (c < 0x80 && !g_ascii_isalnum(c) && c != '-' && c != '_')
+			*p = '_';
+	}
+	res = g_strconcat(*stem != '\0' ? stem : "file", ext ? ext : HYP_EXT_HYP, NULL);
+	g_free(stem);
+	return res;
+}
+
+/* ------------------------------------------------------------------------- */
+
+/* does the path contain a ".." component? */
+static gboolean path_has_dotdot(const char *path)
+{
+	const char *p = path;
+
+	while (*p != '\0')
+	{
+		if (p[0] == '.' && p[1] == '.' && (p[2] == '\0' || p[2] == '/') &&
+			(p == path || p[-1] == '/'))
+			return TRUE;
+		p++;
+	}
+	return FALSE;
+}
+
+/* ------------------------------------------------------------------------- */
+
+#ifndef __WIN32__
+
+/* loopback, private, link-local, multicast and reserved addresses */
+static gboolean is_local_ipv4(const unsigned char *a)
+{
+	return a[0] == 0 || a[0] == 10 || a[0] == 127 || a[0] >= 224 ||
+		(a[0] == 100 && a[1] >= 64 && a[1] <= 127) ||
+		(a[0] == 169 && a[1] == 254) ||
+		(a[0] == 172 && a[1] >= 16 && a[1] <= 31) ||
+		(a[0] == 192 && a[1] == 168);
+}
+
+static gboolean is_local_address(const struct sockaddr *addr)
+{
+	if (addr->sa_family == AF_INET)
+	{
+		return is_local_ipv4((const unsigned char *)&((const struct sockaddr_in *)addr)->sin_addr);
+	}
+	if (addr->sa_family == AF_INET6)
+	{
+		const unsigned char *a = (const unsigned char *)&((const struct sockaddr_in6 *)addr)->sin6_addr;
+		static const unsigned char zero[12] = { 0 };
+		static const unsigned char mapped[12] = { 0,0,0,0,0,0,0,0,0,0,0xff,0xff };
+		static const unsigned char nat64[12] = { 0,0x64,0xff,0x9b,0,0,0,0,0,0,0,0 };
+
+		if (memcmp(a, mapped, 12) == 0 || memcmp(a, nat64, 12) == 0)
+			return is_local_ipv4(a + 12);
+		/* ::, ::1 and IPv4-compatible */
+		if (memcmp(a, zero, 12) == 0)
+			return TRUE;
+		/* unique local, link/site local, multicast */
+		return (a[0] & 0xfe) == 0xfc || (a[0] == 0xfe && (a[1] & 0x80)) || a[0] == 0xff;
+	}
+	return TRUE;
+}
+
+/*
+ * Called by curl for every connection, after the name has been
+ * resolved, and also for redirects.
+ */
+static curl_socket_t mycurl_opensocket(void *userdata, curlsocktype purpose, struct curl_sockaddr *address)
+{
+	struct curl_parms *parms = (struct curl_parms *) userdata;
+
+	UNUSED(purpose);
+	if (is_local_address(&address->addr))
+	{
+		hyp_utf8_fprintf(parms->opts->errorfile, "rejected connection to a local address\n");
+		return CURL_SOCKET_BAD;
+	}
+	return socket(address->family, address->socktype, address->protocol);
+}
+
+#endif
+
+/* ------------------------------------------------------------------------- */
 
 static size_t mycurl_write_callback(char *ptr, size_t size, size_t nmemb, void *userdata)
 {
@@ -901,7 +1044,11 @@ static char *curl_download(CURL *curl, hcp_opts *opts, GString *body, const char
 
 	curl_easy_setopt(curl, CURLOPT_URL, filename);
 	curl_easy_setopt(curl, CURLOPT_REFERER, filename);
-	local_filename = g_build_filename(opts->output_dir, hyp_basename(filename), NULL);
+	{
+		char *name = safe_cache_name(filename);
+		local_filename = g_build_filename(opts->output_dir, name, NULL);
+		g_free(name);
+	}
 	parms.filename = local_filename;
 	parms.fp = NULL;
 	parms.opts = opts;
@@ -926,9 +1073,11 @@ static char *curl_download(CURL *curl, hcp_opts *opts, GString *body, const char
 		curlcode = curl_easy_setopt(curl, CURLOPT_TIMEVALUE, (long)st.st_mtime);
 	}
 	
-	/*
-	 * TODO: reject attempts to connect to local addresses
-	 */
+#ifndef __WIN32__
+	/* reject attempts to connect to local addresses */
+	curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, mycurl_opensocket);
+	curl_easy_setopt(curl, CURLOPT_OPENSOCKETDATA, &parms);
+#endif
 	curlcode = curl_easy_perform(curl);
 	
 	{
@@ -958,8 +1107,12 @@ static char *curl_download(CURL *curl, hcp_opts *opts, GString *body, const char
 	
 	if (curlcode != CURLE_OK || stat(local_filename, &st) != 0)
 	{
-		html_out_header(NULL, opts, body, err, HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
-		g_string_append_printf(body, "%s:\n%s", _("Download error"), err);
+		html_out_header(NULL, opts, body, _("Download error"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
+		{
+			char *quoted = html_quote_name(err, 0);
+			g_string_append_printf(body, "%s:\n%s", _("Download error"), quoted);
+			g_free(quoted);
+		}
 		html_out_trailer(NULL, opts, body, HYP_NOINDEX, TRUE, FALSE, NULL);
 		unlink(local_filename);
 		g_free(local_filename);
@@ -967,23 +1120,17 @@ static char *curl_download(CURL *curl, hcp_opts *opts, GString *body, const char
 	} else if ((respcode != 200 && respcode != 304) ||
 		(respcode == 200 && content_type != NULL && strcmp(content_type, "text/plain") == 0))
 	{
-		/* most likely the downloaded data will contain the error page */
-		parms.fp = hyp_utf8_fopen(local_filename, "rb");
-		if (parms.fp != NULL)
-		{
-			size_t nread;
-			
-			while ((nread = fread(err, 1, sizeof(err), parms.fp)) > 0)
-				g_string_append_len(body, err, nread);
-			hyp_utf8_fclose(parms.fp);
-		}
+		/*
+		 * most likely the downloaded data is an error page.
+		 * Do not send it to the client, it is content of a foreign server.
+		 */
 		unlink(local_filename);
 		g_free(local_filename);
 		local_filename = NULL;
-		/*
-		 * FIXME: if we got plain text, we must also annnounce that in the response header
-		 */
 		opts->recompile_format = HYP_FT_HTML;
+		html_out_header(NULL, opts, body, _("Download error"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
+		g_string_append_printf(body, "%s: HTTP %ld\n", _("Download error"), respcode);
+		html_out_trailer(NULL, opts, body, HYP_NOINDEX, TRUE, FALSE, NULL);
 	} else
 	{
 		long ft = -1;
@@ -1101,7 +1248,6 @@ int main(void)
 	memset(search, 0, sizeof(*search));
 	search->casesensitive = FALSE;
 	search->wordonly = FALSE;
-	bm_init(&search->deltapat, NULL, TRUE);
 	
 	g_freep(&opts->error_filename);
 	opts->errorfile = fopen("hypview.log", "a");
@@ -1184,13 +1330,14 @@ int main(void)
 	{
 		search->pattern = val;
 		search->pattern_len = strlen(search->pattern);
-		if (!bm_init(&search->deltapat, search->pattern, search->casesensitive) ||
-			search->pattern_len == 0)
+		if (search->pattern_len == 0 ||
+			!g_utf8_validate(search->pattern, -1, NULL))
 		{
 			html_out_header(NULL, opts, body, _("500 Internal Server Error"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
 			g_string_append(body, _("empty search pattern\n"));
 			html_out_trailer(NULL, opts, body, HYP_NOINDEX, TRUE, FALSE, NULL);
 			retval = EXIT_FAILURE;
+			g_freep(&search->pattern);
 		}
 	}
 	opts->read_images = !opts->hideimages || opts->showstg;
@@ -1202,12 +1349,15 @@ int main(void)
 		char *filename = g_strdup(url);
 		char *scheme = empty(filename) ? g_strdup("undefined") : uri_has_scheme(filename) ? g_strndup(filename, strchr(filename, ':') - filename) : g_strdup("file");
 		
-		if (filename && filename[0] == '/')
+		if (filename && filename[0] == '/' && !path_has_dotdot(filename))
 		{
 			html_referer_url = filename;
 			filename = g_strconcat(cgiDocumentRoot, filename, NULL);
-		} else if (empty(hyp_basename(filename)) || (!opts->cgi_cached && g_ascii_strcasecmp(scheme, "file") == 0))
+		} else if (empty(hyp_basename(filename)) || (filename && filename[0] == '/') ||
+			(!opts->cgi_cached && g_ascii_strcasecmp(scheme, "file") == 0))
 		{
+			char *quoted_scheme;
+
 			/*
 			 * disallow file URIs, they would resolve to local files on the WEB server
 			 */
@@ -1219,7 +1369,8 @@ int main(void)
 				  "<a href=\"http://www.iana.org/assignments/uri-schemes.html\">scheme</a>\n"
 				  "(<q>%s</q>) is not\n"
 				  "supported by this service. Please check that you entered the URL correctly.\n"),
-				scheme);
+				quoted_scheme = html_quote_name(scheme, 0));
+			g_free(quoted_scheme);
 			html_out_trailer(NULL, opts, body, HYP_NOINDEX, TRUE, FALSE, NULL);
 			g_free(filename);
 			filename = NULL;
@@ -1240,7 +1391,7 @@ int main(void)
 				mk_output_dir(opts);
 				if (opts->cgi_cached)
 				{
-					html_referer_url = g_strdup(hyp_basename(filename));
+					html_referer_url = safe_cache_name(filename);
 					local_filename = g_build_filename(opts->output_dir, html_referer_url, NULL);
 					g_free(filename);
 					filename = local_filename;
@@ -1312,6 +1463,12 @@ int main(void)
 			const char *data;
 			
 			mk_output_dir(opts);
+			if (*filename != '\0')
+			{
+				char *name = safe_cache_name(filename);
+				g_free(filename);
+				filename = name;
+			}
 			if (*filename == '\0')
 			{
 				g_free(filename);
@@ -1341,6 +1498,13 @@ int main(void)
 			} else
 			{
 				local_filename = g_build_filename(opts->output_dir, hyp_basename(filename), NULL);
+			}
+
+			/* links in the output must refer to the name actually used */
+			{
+				char *name = g_strdup(hyp_basename(local_filename));
+				g_free(filename);
+				filename = name;
 			}
 
 			hyp_utf8_fprintf(opts->errorfile, "%s: POST from %s, file=%s, size=%d\n", currdate(), fixnull(cgiRemoteHost), hyp_basename(filename), len);
@@ -1408,7 +1572,6 @@ int main(void)
 		curl_global_cleanup();
 	}
 	
-	bm_exit(&search->deltapat);
 	g_free(search->pattern);
 	HypProfile_Delete();
 	x_free_resources();

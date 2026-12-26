@@ -16,6 +16,9 @@ hyp_nodenr find_nr_by_title(HYP_DOCUMENT *hyp, const char *title, gboolean last)
 	int res;
 	hyp_nodenr found = HYP_NOINDEX;
 	
+	/* title may be missing in corrupt files */
+	if (title == NULL || hyp->indextable == NULL)
+		return HYP_NOINDEX;
 	for (i = 0; i < hyp->num_index; i++)
 	{
 		if (HYP_NODE_IS_TEXT(hyp->indextable[i]->type))

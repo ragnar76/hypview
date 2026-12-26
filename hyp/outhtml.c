@@ -765,7 +765,9 @@ static int html_out_gfx(hcp_opts *opts, GString *out, HYP_DOCUMENT *hyp, struct 
 			{
 				if (opts->read_images)
 				{
-					fname = g_strdup_printf("%s?url=%s&index=%u%s", cgi_scriptname, html_referer_url, gfx->extern_node_index, opts->cgi_cached ? "&cached=1" : "");
+					char *referer = html_quote_name(html_referer_url, QUOTE_URI | QUOTE_NOLTR);
+					fname = g_strdup_printf("%s?url=%s&index=%u%s", cgi_scriptname, referer, gfx->extern_node_index, opts->cgi_cached ? "&cached=1" : "");
+					g_free(referer);
 					alt = g_strdup_printf("index=%u", gfx->extern_node_index);
 				} else
 				{
@@ -2624,7 +2626,7 @@ gboolean html_out_node(HYP_DOCUMENT *hyp, hcp_opts *opts, GString *out, hyp_node
 						{
 							*last = adm;
 							hyp_decode_gfx(hyp, src + 1, adm, opts->errorfile, opts->read_images);
-							if (adm->type == HYP_ESC_PIC)
+							if (adm->type == HYP_ESC_PIC && hypnode_valid(hyp, adm->extern_node_index))
 							{
 								adm->format = format_from_pic(opts, hyp->indextable[adm->extern_node_index], HTML_DEFAULT_PIC_TYPE);
 								adm->dithermask = dithermask;
@@ -3403,9 +3405,10 @@ static void html_print_tree(HYP_DOCUMENT *hyp, hcp_opts *opts, HYPTREE *tree, GS
 	xref.dest_page = parent;
 	entry = hyp->indextable[parent];
 	xref.destfilename = html_filename_for_node(hyp, opts, parent, TRUE);
-	xref.destname = tree[parent].name;
+	/* a corrupt file may have a root which is not a page, and has no name */
+	xref.destname = tree[parent].name ? tree[parent].name : "";
 	xref.desttype = (hyp_indextype) entry->type;
-	xref.text = html_quote_name(tree[parent].title, opts->output_charset == HYP_CHARSET_UTF8 ? QUOTE_UNICODE : 0);
+	xref.text = html_quote_name(tree[parent].title ? tree[parent].title : "", opts->output_charset == HYP_CHARSET_UTF8 ? QUOTE_UNICODE : 0);
 	html_generate_href(hyp, opts, out, &xref, NULL, FALSE, 0, NULL);
 	g_free(xref.destfilename);
 	g_free(xref.text);
@@ -3434,12 +3437,19 @@ gboolean html_print_treeview(const char *filename, hcp_opts *opts, GString *out)
 	int handle;
 	hcp_opts hyp_opts;
 	HYPTREE *tree;
+	char qname[1024];
+	char *quoted_name;
+
+	/* the name may come from the URL, so escape it for messages */
+	quoted_name = html_quote_name(hyp_basename(filename), 0);
+	g_strlcpy(qname, quoted_name, sizeof(qname));
+	g_free(quoted_name);
 
 	handle = hyp_utf8_open(filename, O_RDONLY | O_BINARY, HYP_DEFAULT_FILEMODE);
 	if (handle < 0)
 	{
 		html_out_header(NULL, opts, out, _("404 Not Found"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
-		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, "%s: %s\n", hyp_basename(filename), hyp_utf8_strerror(errno));
+		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, "%s: %s\n", qname, hyp_utf8_strerror(errno));
 		html_out_trailer(NULL, opts, out, HYP_NOINDEX, TRUE, FALSE, NULL);
 		return FALSE;
 	}
@@ -3448,7 +3458,7 @@ gboolean html_print_treeview(const char *filename, hcp_opts *opts, GString *out)
 	if (hyp == NULL)
 	{
 		html_out_header(NULL, opts, out, _("not a HYP file"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
-		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, "%s: %s\n", hyp_basename(filename), _("not a HYP file"));
+		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, "%s: %s\n", qname, _("not a HYP file"));
 		html_out_trailer(NULL, opts, out, 0, TRUE, FALSE, NULL);
 		return FALSE;
 	}
@@ -3458,7 +3468,7 @@ gboolean html_print_treeview(const char *filename, hcp_opts *opts, GString *out)
 		hyp_unref(hyp);
 		hyp_utf8_close(handle);
 		html_out_header(NULL, opts, out, _("protected hypertext"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
-		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, _("fatal: %s: %s\n"), _("protected hypertext"), hyp_basename(filename));
+		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, _("fatal: %s: %s\n"), _("protected hypertext"), qname);
 		html_out_trailer(NULL, opts, out, HYP_NOINDEX, TRUE, FALSE, NULL);
 		return FALSE;
 	}
@@ -3471,7 +3481,7 @@ gboolean html_print_treeview(const char *filename, hcp_opts *opts, GString *out)
 		hyp_unref(hyp);
 		hyp_utf8_close(handle);
 		html_out_header(NULL, opts, out, _("503 Service Unavailable"), HYP_NOINDEX, FALSE, NULL, NULL, TRUE, NULL);
-		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, _("fatal: %s: %s\n"), hyp_basename(filename), err);
+		hyp_utf8_sprintf_charset(out, opts->output_charset, NULL, _("fatal: %s: %s\n"), qname, err);
 		html_out_trailer(NULL, opts, out, HYP_NOINDEX, TRUE, FALSE, NULL);
 		return FALSE;
 	}
