@@ -37,6 +37,7 @@
 #include <curl/curl.h>
 #include <sys/time.h>
 #include <utime.h>
+#include <stdint.h>
 #ifndef __WIN32__
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -1150,14 +1151,191 @@ static char *curl_download(CURL *curl, hcp_opts *opts, GString *body, const char
 /* ------------------------------------------------------------------------- */
 /*****************************************************************************/
 
+#ifndef __WIN32__
+
+/*
+ * The cache has one directory per client. To avoid storing IP addresses
+ * there, the directory name is HMAC-SHA256(secret, address). The secret
+ * is random and created on first use.
+ */
+#define SHA256_SIZE 32
+#define SHA256_BLOCK 64
+#define CACHE_SECRET_SIZE 32
+/* names starting with ".ht" are not served by the default Apache setup */
+static char const cache_secret_name[] = ".htsecret";
+
+/* SHA-256 (FIPS 180-4) of a short message; len must be < 2^29 */
+static void sha256(const unsigned char *msg, size_t len, unsigned char digest[SHA256_SIZE])
+{
+	static const uint32_t k[64] = {
+		0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+		0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+		0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+		0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+		0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+		0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+		0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+		0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+	};
+	uint32_t h[8] = {
+		0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+	};
+	/* message, padding byte 0x80, zeros and the 64 bit length */
+	size_t total = ((len + 8) / SHA256_BLOCK + 1) * SHA256_BLOCK;
+	unsigned char *buf = g_new0(unsigned char, total);
+	size_t off;
+	int i;
+
+#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+	memcpy(buf, msg, len);
+	buf[len] = 0x80;
+	for (i = 0; i < 4; i++)
+		buf[total - 1 - i] = (unsigned char)(((uint32_t)len * 8) >> (8 * i));
+	for (off = 0; off < total; off += SHA256_BLOCK)
+	{
+		uint32_t w[64];
+		uint32_t a, b, c, d, e, f, g, hh;
+
+		for (i = 0; i < 16; i++)
+			w[i] = ((uint32_t)buf[off + 4 * i] << 24) | ((uint32_t)buf[off + 4 * i + 1] << 16) |
+				((uint32_t)buf[off + 4 * i + 2] << 8) | (uint32_t)buf[off + 4 * i + 3];
+		for (i = 16; i < 64; i++)
+			w[i] = w[i - 16] + (ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3)) +
+				w[i - 7] + (ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10));
+		a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4]; f = h[5]; g = h[6]; hh = h[7];
+		for (i = 0; i < 64; i++)
+		{
+			uint32_t t1 = hh + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
+			uint32_t t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+			hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+		}
+		h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+	}
+#undef ROR
+	for (i = 0; i < SHA256_SIZE; i++)
+		digest[i] = (unsigned char)(h[i / 4] >> (24 - 8 * (i % 4)));
+	g_free(buf);
+}
+
+/* HMAC (RFC 2104); the key is shorter than a SHA-256 block */
+static void hmac_sha256(const unsigned char key[CACHE_SECRET_SIZE], const char *msg, unsigned char digest[SHA256_SIZE])
+{
+	size_t len = strlen(msg);
+	unsigned char *inner = g_new0(unsigned char, SHA256_BLOCK + len);
+	unsigned char outer[SHA256_BLOCK + SHA256_SIZE];
+	int i;
+
+	memset(inner, 0x36, SHA256_BLOCK);
+	memset(outer, 0x5c, SHA256_BLOCK);
+	for (i = 0; i < CACHE_SECRET_SIZE; i++)
+	{
+		inner[i] ^= key[i];
+		outer[i] ^= key[i];
+	}
+	memcpy(inner + SHA256_BLOCK, msg, len);
+	sha256(inner, SHA256_BLOCK + len, outer + SHA256_BLOCK);
+	sha256(outer, sizeof(outer), digest);
+	g_free(inner);
+}
+
+/* ------------------------------------------------------------------------- */
+
+static gboolean read_secret(const char *filename, unsigned char secret[CACHE_SECRET_SIZE])
+{
+	int fd = open(filename, O_RDONLY);
+	gboolean ok;
+
+	if (fd < 0)
+		return FALSE;
+	ok = read(fd, secret, CACHE_SECRET_SIZE) == CACHE_SECRET_SIZE;
+	close(fd);
+	return ok;
+}
+
+/*
+ * Read the secret, creating it if it does not exist yet.
+ * The file is written under a temporary name and then linked, so that
+ * concurrent requests never see a partial secret.
+ */
+static gboolean get_cache_secret(const char *cache_dir, unsigned char secret[CACHE_SECRET_SIZE])
+{
+	char *filename = g_build_filename(cache_dir, cache_secret_name, NULL);
+	gboolean ok = read_secret(filename, secret);
+
+	if (!ok)
+	{
+		int fd = open("/dev/urandom", O_RDONLY);
+
+		if (fd >= 0 && read(fd, secret, CACHE_SECRET_SIZE) == CACHE_SECRET_SIZE)
+		{
+			char *tmpname = g_strdup_printf("%s.%ld", filename, (long)getpid());
+			int out = open(tmpname, O_WRONLY | O_CREAT | O_EXCL, 0600);
+
+			if (out >= 0)
+			{
+				gboolean written = write(out, secret, CACHE_SECRET_SIZE) == CACHE_SECRET_SIZE;
+
+				close(out);
+				/* fails if another request was faster: use its secret then */
+				if (written)
+					(void) !link(tmpname, filename);
+				unlink(tmpname);
+			}
+			g_free(tmpname);
+			ok = read_secret(filename, secret);
+		}
+		if (fd >= 0)
+			close(fd);
+	}
+	g_free(filename);
+	return ok;
+}
+
+#endif
+
+/* ------------------------------------------------------------------------- */
+
+/* name of the cache directory of the current client */
+static char *client_dir_name(const char *cache_dir, hcp_opts *opts)
+{
+#ifndef __WIN32__
+	unsigned char secret[CACHE_SECRET_SIZE];
+	unsigned char digest[SHA256_SIZE];
+	char *name;
+	int i;
+
+	if (!get_cache_secret(cache_dir, secret))
+	{
+		/* do not fall back to the address */
+		fprintf(opts->errorfile, "%s: cannot create %s\n", cache_dir, cache_secret_name);
+		return g_strdup("shared");
+	}
+	hmac_sha256(secret, cgiRemoteAddr, digest);
+	/* 128 bits are plenty for a directory name */
+	name = g_new(char, 2 * 16 + 1);
+	for (i = 0; i < 16; i++)
+		sprintf(name + 2 * i, "%02x", digest[i]);
+	return name;
+#else
+	UNUSED(cache_dir);
+	UNUSED(opts);
+	return g_strdup(cgiRemoteAddr);
+#endif
+}
+
+/* ------------------------------------------------------------------------- */
+
 static void mk_output_dir(hcp_opts *opts)
 {
 	char *dir = hyp_path_get_dirname(cgiScriptFilename);
 	char *cache_dir = g_build_filename(dir, cgi_cachedir, NULL);
-	opts->output_dir = g_build_filename(cache_dir, cgiRemoteAddr, NULL);
+	char *name;
 
 	if (mkdir(cache_dir, 0750) < 0 && errno != EEXIST)
 		fprintf(opts->errorfile, "%s: %s\n", cache_dir, strerror(errno));
+	name = client_dir_name(cache_dir, opts);
+	opts->output_dir = g_build_filename(cache_dir, name, NULL);
+	g_free(name);
 	if (mkdir(opts->output_dir, 0750) < 0 && errno != EEXIST)
 		fprintf(opts->errorfile, "%s: %s\n", opts->output_dir, strerror(errno));
 	
