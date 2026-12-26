@@ -2419,6 +2419,18 @@ void html_out_header(HYP_DOCUMENT *hyp, hcp_opts *opts, GString *out, const char
 
 /* ------------------------------------------------------------------------- */
 
+/*
+ * Must be written inside the content <div>: that one is positioned
+ * absolutely, so anything after it ends up hidden behind the toolbar.
+ */
+static void html_out_version(hcp_opts *opts, GString *out)
+{
+	if (opts->for_cgi)
+		g_string_append(out, "<p style=\"font-size:small; color:gray; text-align:right\">hypview " HYPVIEW_VERSION " (" HYPVIEW_GIT_ID ")</p>\n");
+}
+
+/* ------------------------------------------------------------------------- */
+
 void html_out_trailer(HYP_DOCUMENT *hyp, hcp_opts *opts, GString *out, hyp_nodenr node, gboolean for_error, gboolean warn_gfx, gboolean *converror)
 {
 	INDEX_ENTRY *entry = hyp ? hyp->indextable[node] : NULL;
@@ -2445,6 +2457,7 @@ void html_out_trailer(HYP_DOCUMENT *hyp, hcp_opts *opts, GString *out, hyp_noden
 	if (for_error)
 	{
 		g_string_append(out, "</p>\n");
+		html_out_version(opts, out);
 		g_string_append(out, "</div>\n");
 	} else
 	{
@@ -2465,6 +2478,7 @@ void html_out_trailer(HYP_DOCUMENT *hyp, hcp_opts *opts, GString *out, hyp_noden
 		}
 		if (!opts->treeview)
 			g_string_append(out, "</pre>\n");
+		html_out_version(opts, out);
 		g_string_append(out, "</div>\n");
 		if (entry != NULL && entry->type == HYP_NODE_INTERNAL)
 			g_string_append(out, "</div>\n");
@@ -2481,8 +2495,6 @@ void html_out_trailer(HYP_DOCUMENT *hyp, hcp_opts *opts, GString *out, hyp_noden
 	g_string_append(out, "</script>\n");
 #endif
 	
-	if (opts->for_cgi)
-		g_string_append(out, "<p style=\"font-size:small; color:gray; text-align:right\">hypview " HYPVIEW_VERSION " (" HYPVIEW_GIT_ID ")</p>\n");
 	g_string_append(out, "</body>\n");
 	g_string_append(out, "</html>\n");
 }
