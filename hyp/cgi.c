@@ -734,7 +734,8 @@ static gboolean recompile(const char *filename, hcp_opts *opts, struct hypfind_o
 	*pic_format = HYP_PIC_UNKNOWN;
 	/* the name may come from the URL, so escape it for messages */
 	tmp = html_quote_name(hyp_basename(filename), 0);
-	g_strlcpy(qname, tmp, sizeof(qname));
+	strncpy(qname, tmp, sizeof(qname) - 1);
+	qname[sizeof(qname) - 1] = '\0';
 	g_free(tmp);
 	handle = hyp_utf8_open(filename, O_RDONLY | O_BINARY, HYP_DEFAULT_FILEMODE);
 

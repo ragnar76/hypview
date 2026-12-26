@@ -3442,7 +3442,8 @@ gboolean html_print_treeview(const char *filename, hcp_opts *opts, GString *out)
 
 	/* the name may come from the URL, so escape it for messages */
 	quoted_name = html_quote_name(hyp_basename(filename), 0);
-	g_strlcpy(qname, quoted_name, sizeof(qname));
+	strncpy(qname, quoted_name, sizeof(qname) - 1);
+	qname[sizeof(qname) - 1] = '\0';
 	g_free(quoted_name);
 
 	handle = hyp_utf8_open(filename, O_RDONLY | O_BINARY, HYP_DEFAULT_FILEMODE);
